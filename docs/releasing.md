@@ -42,7 +42,7 @@ web build and are checked, the signing jobs are refused, and no release is draft
 
 ## Publishing Windows builds to Solara-Releases
 
-Solara's public downloads live in [arpeggi5150/Solara-Releases](https://github.com/arpeggi5150/Solara-Releases).
+Solara's public downloads live in [Solara-Releases](https://github.com/ZeeCreations/Solara-Releases).
 `.github/workflows/publish.yml` builds the Windows x64 MSI and portable zip with
 `packaging/windows/package.ps1` and publishes them there as a normal (not draft) GitHub Release,
 with `SHA256SUMS.txt`. It does not need the signing secrets or the shared release pipeline above.
@@ -54,9 +54,10 @@ with `SHA256SUMS.txt`. It does not need the signing secrets or the shared releas
 3. About 20 to 30 minutes later the release `v0.1.0` is in Solara-Releases with
    `solara-0.1.0-windows-x64.msi`, `solara-0.1.0-windows-x64-portable.zip` and `SHA256SUMS.txt`.
 
-The upload token is the repository secret `SOLARA_RELEASES_TOKEN`: a fine-grained token with
-Contents read + write on Solara-Releases only. The workflow stops before building, with a plain
-error, when the secret is missing, when the token can't reach Solara-Releases, when the tag doesn't
+The upload token is made fresh in each run from the ZeeCreations Publisher App (organization secrets),
+with Contents read + write on Solara-Releases only. Solara-Releases is found by its repository number,
+so a move to another owner changes nothing. The workflow stops before building, with a plain
+error, when the token can't reach Solara-Releases, when the tag doesn't
 match `Cargo.toml`, or when that release already exists (published releases are never replaced).
 It never publishes anywhere but Solara-Releases. The files are not code-signed yet.
 
