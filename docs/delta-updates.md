@@ -78,11 +78,11 @@ With Solara started with `--control <port>` (or `SOLARA_CONTROL_PORT`):
 
 ## Where releases live
 
-Solara's releases are in `arpeggi5150/Solara-Releases`. From the release after v0.1.1, each one
+Solara's releases are in `ZeeCreations/Solara-Releases` (`arpeggi5150/Solara-Releases` before its move). From the release after v0.1.1, each one
 also carries the delta update from the previous release: `publish.yml` downloads the previous
 portable zip, takes its four install files and runs `package.ps1 -DeltaFrom`, then publishes
 `delta.json`, `delta.json.sha256` and the payloads as files of the same release. So the feed for an
-update to version X is `https://github.com/arpeggi5150/Solara-Releases/releases/download/vX/delta.json`.
+update to version X is `https://github.com/ZeeCreations/Solara-Releases/releases/download/vX/delta.json`.
 Command Center's old AI-Vault copy packs `soundcraft.exe`, so a delta made from the MSI's file
 names does not apply to it (the updater refuses it, since the files don't match).
 

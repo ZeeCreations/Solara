@@ -1,4 +1,4 @@
-//! One-touch updates from Solara's own releases (`arpeggi5150/Solara-Releases`).
+//! One-touch updates from Solara's own releases (`ZeeCreations/Solara-Releases`).
 //!
 //! The menu bar carries an Update button on the right, beside the mode toggle. At start (desktop
 //! app only) and on a click it asks GitHub which release is the newest, without the API: the
@@ -16,8 +16,13 @@
 
 use crate::SoundApp;
 
-/// Solara's public download repository: releases are only ever read from here.
-pub const RELEASES_REPO: &str = "arpeggi5150/Solara-Releases";
+/// Solara's public download repository.
+pub const RELEASES_REPO: &str = "ZeeCreations/Solara-Releases";
+
+/// Where releases are read from, in this order, and from nowhere else: the repository, then its
+/// address before it moved to ZeeCreations. Until the move, the first one answers "not found".
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+const RELEASES_REPOS: [&str; 2] = [RELEASES_REPO, "arpeggi5150/Solara-Releases"];
 
 /// This copy's version.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -121,11 +126,11 @@ pub(crate) fn is_newer(candidate: &str, current: &str) -> bool {
     }
 }
 
-/// The version a `releases/latest` redirect names (`…/releases/tag/v0.1.2` → `0.1.2`), only for
-/// [`RELEASES_REPO`].
+/// The version `repo`'s `releases/latest` redirect names (`…/releases/tag/v0.1.2` → `0.1.2`), only
+/// for that repository.
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-pub(crate) fn version_from_location(location: &str) -> Option<String> {
-    let prefix = format!("https://github.com/{RELEASES_REPO}/releases/tag/");
+pub(crate) fn version_from_location(repo: &str, location: &str) -> Option<String> {
+    let prefix = format!("https://github.com/{repo}/releases/tag/");
     let tag = location.strip_prefix(&prefix)?;
     let version = tag.strip_prefix('v')?;
     parse_version(version)?;
@@ -266,18 +271,28 @@ fn ask_github() -> State {
     State::Failed("updates are not checked in the web browser".into())
 }
 
+/// The newest release: the repository that has it, and its version. `redirect_target` says where an
+/// address redirects to (`None`: not found).
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+fn newest(redirect_target: impl Fn(&str) -> Result<Option<String>, String>) -> Result<(&'static str, String), String> {
+    for repo in RELEASES_REPOS {
+        if let Some(location) = redirect_target(&format!("https://github.com/{repo}/releases/latest"))? {
+            let version = version_from_location(repo, &location).ok_or_else(|| format!("unexpected answer from GitHub ({location})"))?;
+            return Ok((repo, version));
+        }
+    }
+    Err("Solara has no releases yet".into())
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn ask_github_inner() -> Result<State, String> {
     let http = craft_update::Http::new(&format!("Solara/{VERSION}"))?;
-    let location = http
-        .redirect_target(&format!("https://github.com/{RELEASES_REPO}/releases/latest"))?
-        .ok_or_else(|| "Solara has no releases yet".to_string())?;
-    let version = version_from_location(&location).ok_or_else(|| format!("unexpected answer from GitHub ({location})"))?;
+    let (repo, version) = newest(|url| http.redirect_target(url))?;
     if !is_newer(&version, VERSION) {
         return Ok(State::UpToDate);
     }
-    let page = format!("https://github.com/{RELEASES_REPO}/releases/tag/v{version}");
-    let base = format!("https://github.com/{RELEASES_REPO}/releases/download/v{version}/");
+    let page = format!("https://github.com/{repo}/releases/tag/v{version}");
+    let base = format!("https://github.com/{repo}/releases/download/v{version}/");
     let delta = delta_for(&http, &base, &version).unwrap_or_else(|e| {
         log::info!("release check: no delta for {VERSION} -> {version} ({e}); offering the installer");
         None
@@ -318,10 +333,27 @@ mod tests {
     #[test]
     fn only_solara_release_tags_are_read_from_the_redirect() {
         let base = format!("https://github.com/{RELEASES_REPO}/releases/tag/");
-        assert_eq!(version_from_location(&format!("{base}v0.1.2")).as_deref(), Some("0.1.2"));
-        assert_eq!(version_from_location(&format!("{base}0.1.2")), None);
-        assert_eq!(version_from_location(&format!("{base}v0.1.2/x")), None);
-        assert_eq!(version_from_location("https://github.com/storytold/soundcraft/releases/tag/v9.0.0"), None);
+        assert_eq!(version_from_location(RELEASES_REPO, &format!("{base}v0.1.2")).as_deref(), Some("0.1.2"));
+        assert_eq!(version_from_location(RELEASES_REPO, &format!("{base}0.1.2")), None);
+        assert_eq!(version_from_location(RELEASES_REPO, &format!("{base}v0.1.2/x")), None);
+        assert_eq!(version_from_location(RELEASES_REPO, "https://github.com/storytold/soundcraft/releases/tag/v9.0.0"), None);
+    }
+
+    #[test]
+    fn releases_are_found_before_and_after_the_move_to_zeecreations() {
+        let tag = |repo: &str, v: &str| Ok(Some(format!("https://github.com/{repo}/releases/tag/v{v}")));
+        // Before the move the new address is not found, so the old one answers.
+        let before = newest(|url| if url.contains("/arpeggi5150/") { tag("arpeggi5150/Solara-Releases", "0.1.2") } else { Ok(None) });
+        assert_eq!(before, Ok(("arpeggi5150/Solara-Releases", "0.1.2".to_string())));
+        // After it the new address answers, and the old one is never asked.
+        let after =
+            newest(
+                |url| if url.contains("/ZeeCreations/") { tag("ZeeCreations/Solara-Releases", "0.1.3") } else { Err("asked the old address".into()) },
+            );
+        assert_eq!(after, Ok(("ZeeCreations/Solara-Releases", "0.1.3".to_string())));
+        // An answer that names another repository is refused, and so is no answer at all.
+        assert!(newest(|_| tag("someone/else", "9.0.0")).is_err());
+        assert!(newest(|_| Ok(None)).is_err());
     }
 
     #[test]
