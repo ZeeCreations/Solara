@@ -1,13 +1,15 @@
-# Publishes Solara for Windows to the public download repo arpeggi5150/Solara-Releases.
+# Publishes Solara for Windows to the public download repo Solara-Releases.
 #
 # Push a version tag (git tag v0.1.0 && git push origin v0.1.0) or run it by hand from
 # Actions -> Publish -> Run workflow. It builds the x64 MSI and portable zip with
 # packaging/windows/package.ps1 and creates a published GitHub Release in Solara-Releases
 # with both files and SHA256SUMS.txt. No hand steps after the trigger.
 #
-# Upload token: the repository secret SOLARA_RELEASES_TOKEN (a fine-grained token with
-# Contents read + write on arpeggi5150/Solara-Releases only). The workflow never falls back to
-# GITHUB_TOKEN, so it can only ever publish to Solara-Releases, never to this repo.
+# Upload token: made fresh in each job from the ZeeCreations Publisher App (org secrets RELEASE_APP_ID
+# and RELEASE_APP_PRIVATE_KEY), with Contents read + write on Solara-Releases only. The workflow never
+# falls back to GITHUB_TOKEN, so it can only ever publish to Solara-Releases, never to this repo.
+# Solara-Releases is found by its GitHub repository number, so its move to ZeeCreations changes
+# nothing here.
 #
 # Since 2026-12-25 (owner-approved audit fixes, docs/audit/zeecreations-standards-2026-12-20.md):
 # - each Windows release also carries a delta update from the previous Solara-Releases release
@@ -42,7 +44,8 @@ concurrency:
 
 env:
   # The one place the destination is named. Guarded below: nothing else is ever published to.
-  RELEASES_REPO: arpeggi5150/Solara-Releases
+  # The number stays the same when the repository moves; its name is looked up from it.
+  RELEASES_REPO_ID: "1461187063"
 
 jobs:
   # Fails in seconds, before the 20-minute build, when the token, the tag or the target is wrong.
@@ -56,16 +59,41 @@ jobs:
       prev_tag: ${{ steps.prev.outputs.prev_tag }}
       prev_version: ${{ steps.prev.outputs.prev_version }}
       publish: ${{ github.event_name != 'pull_request' }}
+      releases_repo: ${{ steps.target.outputs.repo }}
+      releases_owner: ${{ steps.target.outputs.owner }}
     steps:
-      - name: Check that the upload token secret is set
-        if: github.event_name != 'pull_request'
+      - name: Find Solara-Releases (before or after its move to ZeeCreations)
+        id: target
         env:
-          TOKEN: ${{ secrets.SOLARA_RELEASES_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          if [ -z "$TOKEN" ]; then
-            echo "::error title=Missing secret::The repository secret SOLARA_RELEASES_TOKEN is missing, so nothing can be published to $RELEASES_REPO. Add it under Settings -> Secrets and variables -> Actions (a token with Contents read + write on $RELEASES_REPO only), then run this workflow again."
-            exit 1
-          fi
+          repo=$(gh api "repositories/$RELEASES_REPO_ID" --jq .full_name)
+          case "$repo" in
+            ZeeCreations/Solara-Releases | arpeggi5150/Solara-Releases) ;;
+            *) echo "::error::Repository $RELEASES_REPO_ID is '$repo'; this workflow only publishes to Solara-Releases."; exit 1 ;;
+          esac
+          echo "repo=$repo" >> "$GITHUB_OUTPUT"
+          echo "owner=${repo%%/*}" >> "$GITHUB_OUTPUT"
+          echo "RELEASES_REPO=$repo" >> "$GITHUB_ENV"
+      - name: App private key (check, repair paste damage, mask)
+        id: app-key
+        if: github.event_name != 'pull_request'
+        shell: bash
+        env:
+          RAW_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/app-key.sh" "https://raw.githubusercontent.com/ZeeCreations/shared-workflows/9da34c35183e240ea711a07c436375ee3b453b39/scripts/app-key.sh"
+          bash "$RUNNER_TEMP/app-key.sh"
+      - name: Upload token for Solara-Releases only
+        id: upload-token
+        if: github.event_name != 'pull_request'
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          app-id: ${{ secrets.RELEASE_APP_ID }}
+          private-key: ${{ steps.app-key.outputs.pem }}
+          owner: ${{ steps.target.outputs.owner }}
+          repositories: Solara-Releases
+          permission-contents: write
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -92,15 +120,11 @@ jobs:
       - name: Check the token reaches the target and the release is new
         if: github.event_name != 'pull_request'
         env:
-          GH_TOKEN: ${{ secrets.SOLARA_RELEASES_TOKEN }}
+          GH_TOKEN: ${{ steps.upload-token.outputs.token }}
           TAG: ${{ steps.tag.outputs.tag }}
         run: |
-          if [ "$RELEASES_REPO" != "arpeggi5150/Solara-Releases" ]; then
-            echo "::error::RELEASES_REPO is $RELEASES_REPO; this workflow only publishes to arpeggi5150/Solara-Releases."
-            exit 1
-          fi
           if ! gh api "repos/$RELEASES_REPO" --jq .full_name > /dev/null; then
-            echo "::error title=Token cannot reach the target::SOLARA_RELEASES_TOKEN is set but cannot read $RELEASES_REPO (expired, revoked, or not scoped to that repo). Nothing was published."
+            echo "::error title=Token cannot reach the target::the Publisher App cannot read $RELEASES_REPO. Nothing was published."
             exit 1
           fi
           if gh release view "$TAG" --repo "$RELEASES_REPO" > /dev/null 2>&1; then
@@ -153,6 +177,7 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASES_REPO: ${{ needs.preflight.outputs.releases_repo }}
           PREV_TAG: ${{ needs.preflight.outputs.prev_tag }}
           PREV_VERSION: ${{ needs.preflight.outputs.prev_version }}
         run: |
@@ -295,13 +320,31 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
+      - name: App private key (check, repair paste damage, mask)
+        id: app-key
+        shell: bash
+        env:
+          RAW_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/app-key.sh" "https://raw.githubusercontent.com/ZeeCreations/shared-workflows/9da34c35183e240ea711a07c436375ee3b453b39/scripts/app-key.sh"
+          bash "$RUNNER_TEMP/app-key.sh"
+      - name: Upload token for Solara-Releases only
+        id: upload-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          app-id: ${{ secrets.RELEASE_APP_ID }}
+          private-key: ${{ steps.app-key.outputs.pem }}
+          owner: ${{ needs.preflight.outputs.releases_owner }}
+          repositories: Solara-Releases
+          permission-contents: write
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: files
           merge-multiple: true
       - name: Publish to Solara-Releases
         env:
-          GH_TOKEN: ${{ secrets.SOLARA_RELEASES_TOKEN }}
+          GH_TOKEN: ${{ steps.upload-token.outputs.token }}
+          RELEASES_REPO: ${{ needs.preflight.outputs.releases_repo }}
           TAG: ${{ needs.preflight.outputs.tag }}
           VERSION: ${{ needs.preflight.outputs.version }}
           PREV_VERSION: ${{ needs.preflight.outputs.prev_version }}
@@ -310,8 +353,11 @@ jobs:
           SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          [ -n "$GH_TOKEN" ] || { echo "::error::The repository secret SOLARA_RELEASES_TOKEN is missing; nothing was published."; exit 1; }
-          [ "$RELEASES_REPO" = "arpeggi5150/Solara-Releases" ] || { echo "::error::Refusing to publish to $RELEASES_REPO"; exit 1; }
+          [ -n "$GH_TOKEN" ] || { echo "::error::No upload token; nothing was published."; exit 1; }
+          case "$RELEASES_REPO" in
+            ZeeCreations/Solara-Releases | arpeggi5150/Solara-Releases) ;;
+            *) echo "::error::Refusing to publish to $RELEASES_REPO"; exit 1 ;;
+          esac
           cd files
           ls -la
           msi="solara-$VERSION-windows-x64.msi"; zip="solara-$VERSION-windows-x64-portable.zip"; web="solara-web-$VERSION.zip"; dmg="solara-$VERSION-macos-universal.dmg"
